@@ -1,12 +1,14 @@
 import dts from "bun-plugin-dts";
-import Logger from "@rabbit-company/logger";
+import { Logger } from "@rabbit-company/logger";
 import fs from "fs/promises";
+
+const logger = new Logger();
 
 await fs.rm("./browser", { recursive: true, force: true });
 await fs.rm("./module", { recursive: true, force: true });
 await fs.rm("./dist", { recursive: true, force: true });
 
-Logger.info("Start bulding browser...");
+logger.info("Start bulding browser...");
 let browserBuild = await Bun.build({
 	entrypoints: ["./src/argon2id.ts", "./src/argon2id_worker.ts"],
 	outdir: "./browser",
@@ -23,32 +25,32 @@ let browserBuild = await Bun.build({
 await Bun.write(Bun.file("./browser/argon2id_wasm_bg.wasm"), Bun.file("./src/argon2id_wasm_bg.wasm"));
 
 if (browserBuild.success) {
-	Logger.info("Bulding browser complete");
+	logger.info("Bulding browser complete");
 } else {
-	Logger.error("Bulding browser failed");
+	logger.error("Bulding browser failed");
 }
 
-Logger.info("Start bulding module...");
+logger.info("Start bulding module...");
 let moduleBuild = await Bun.build({
 	entrypoints: ["./src/argon2id.ts", "./src/argon2id_worker.ts"],
 	outdir: "./module",
 	target: "browser",
 	format: "esm",
 	minify: false,
-	plugins: [dts({ output: { noBanner: true } })],
+	plugins: [dts({ output: { noBanner: true }, compilationOptions: { preferredConfigPath: "./tsconfig.build.json" } })],
 });
 
 await Bun.write(Bun.file("./module/argon2id_wasm_bg.wasm"), Bun.file("./src/argon2id_wasm_bg.wasm"));
 
 if (moduleBuild.success) {
-	Logger.info("Bulding module complete");
+	logger.info("Bulding module complete");
 } else {
-	Logger.error("Bulding module failed");
+	logger.error("Bulding module failed");
 }
 
 fs.cp("./src/index.html", "./dist/index.html", { recursive: true, force: true });
 
-Logger.info("Start bundling dist...");
+logger.info("Start bundling dist...");
 let distBuild = await Bun.build({
 	entrypoints: ["./src/index.ts", "./src/argon2id_worker.ts"],
 	outdir: "./dist",
@@ -63,8 +65,8 @@ await Bun.write(Bun.file("./dist/argon2id_wasm_bg.wasm"), Bun.file("./src/argon2
 await Bun.write(Bun.file("./dist/index.html"), Bun.file("./src/index.html"));
 
 if (distBuild.success) {
-	Logger.info("Bundling dist complete");
+	logger.info("Bundling dist complete");
 } else {
-	Logger.error("Bundling dist failed");
-	Logger.error(distBuild.logs);
+	logger.error("Bundling dist failed");
+	logger.error("Build logs", { logs: distBuild.logs });
 }

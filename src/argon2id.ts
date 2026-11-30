@@ -1,236 +1,213 @@
 import init, { argon2id_hash } from "./argon2id_wasm.js";
 
 /**
- * Namespace for Argon2id hashing operations, providing functions for hashing messages, encoding and decoding hashes,
- * and generating random salts.
+ * Argon2id hashing in WebAssembly, with helpers for the PHC string format
+ * (`$argon2id$v=19$m=...,t=...,p=...$salt$hash`) and random salts.
  *
- * This namespace utilizes the Argon2id algorithm, a memory-hard password hashing scheme that is resistant to GPU attacks
- * and optimized for secure password storage. It also includes utility functions for encoding and decoding hexadecimal
- * and base64 strings.
+ * Hashing runs in a Web Worker when `argon2id_worker.js` is served next to this module,
+ * and on the calling thread otherwise.
  */
 namespace Argon2id {
+	const encoder = new TextEncoder();
+	const SALT_CHARACTERS = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
+
+	function bytesToBase64(bytes: Uint8Array): string {
+		let binary = "";
+		for (const byte of bytes) binary += String.fromCharCode(byte);
+		return btoa(binary);
+	}
+
+	function base64ToBytes(text: string): Uint8Array {
+		const binary = atob(text);
+		return Uint8Array.from(binary, (character) => character.charCodeAt(0));
+	}
+
+	function memoryCost(m: number): number {
+		return m <= 20 ? 2 ** m : m;
+	}
+
 	/**
-	 * Converts a hexadecimal string to its equivalent base64 encoded string.
+	 * Converts a hexadecimal string to base64.
 	 *
-	 * This function takes a string of hexadecimal characters and converts each pair of hex digits
-	 * into a corresponding ASCII character, then encodes the result in base64.
-	 *
-	 * @param {string} hexstring - The input string in hexadecimal format.
-	 * @returns {string} The resulting string encoded in base64.
+	 * @param {string} hexstring - Hexadecimal digits, two per byte.
+	 * @returns {string} The same bytes encoded in base64.
 	 */
 	export function hexToBase64(hexstring: string): string {
-		return btoa(
-			(hexstring.match(/\w{2}/g) || [])
-				.map(function (a) {
-					return String.fromCharCode(parseInt(a, 16));
-				})
-				.join("")
-		);
+		return bytesToBase64(Uint8Array.from(hexstring.match(/[0-9a-f]{2}/gi) ?? [], (pair) => parseInt(pair, 16)));
 	}
 
 	/**
-	 * Converts a base64 encoded string back to its hexadecimal representation.
+	 * Converts a base64 string to uppercase hexadecimal.
 	 *
-	 * This function decodes a base64 string to its original binary form and then converts
-	 * each byte to a two-character hexadecimal string.
-	 *
-	 * @param {string} str - The input string in base64 format.
-	 * @returns {string} The resulting string in hexadecimal format.
+	 * @param {string} str - Base64 text, with or without padding.
+	 * @returns {string} The same bytes as uppercase hexadecimal.
 	 */
 	export function base64ToHex(str: string): string {
-		const raw = atob(str);
-		let result = "";
-		for (let i = 0; i < raw.length; i++) {
-			const hex = raw.charCodeAt(i).toString(16);
-			result += hex.length === 2 ? hex : "0" + hex;
-		}
-		return result.toUpperCase();
+		return [...base64ToBytes(str)].map((byte) => byte.toString(16).padStart(2, "0")).join("").toUpperCase();
 	}
 
 	/**
-	 * Generates a random integer within a specified range [min, max).
+	 * Returns a cryptographically random integer in the range [min, max).
 	 *
-	 * This function uses cryptographic randomness to ensure that the result is unpredictable
-	 * and secure, suitable for generating cryptographic salts or keys.
-	 *
-	 * @param {number} min - The minimum value of the range (inclusive).
-	 * @param {number} max - The maximum value of the range (exclusive).
-	 * @returns {number} A securely generated random integer within the specified range.
+	 * @param {number} min - The smallest possible value.
+	 * @param {number} max - One more than the largest possible value.
+	 * @returns {number} An unbiased random integer.
 	 */
 	export function randRange(min: number, max: number): number {
-		var range = max - min;
-		var requestBytes = Math.ceil(Math.log2(range) / 8);
-		if (!requestBytes) return min;
+		const range = max - min;
+		if (!Number.isSafeInteger(range) || range < 1) throw new RangeError("randRange needs max to be greater than min within the safe integer range");
+		if (range === 1) return min;
 
-		var maxNum = Math.pow(256, requestBytes);
-		var ar = new Uint8Array(requestBytes);
+		const byteCount = Math.ceil(Math.log2(range) / 8);
+		const limit = 256 ** byteCount - (256 ** byteCount % range);
+		const bytes = new Uint8Array(byteCount);
 
 		while (true) {
-			globalThis.crypto.getRandomValues(ar);
-			var val = 0;
-			for (var i = 0; i < requestBytes; i++) val = (val << 8) + ar[i];
-			if (val < maxNum - (maxNum % range)) return min + (val % range);
+			globalThis.crypto.getRandomValues(bytes);
+			let value = 0;
+			for (const byte of bytes) value = value * 256 + byte;
+			if (value < limit) return min + (value % range);
 		}
 	}
 
 	/**
-	 * Generates a random salt string for use in cryptographic hashing.
+	 * Generates a random salt of 16 letters and digits (about 95 bits of entropy).
 	 *
-	 * The salt is composed of lowercase letters, uppercase letters, and digits, ensuring a high
-	 * level of entropy and security. This function is typically used to generate salts for password hashing.
-	 *
-	 * @returns {string} A 16-character random salt string.
+	 * @returns {string} A new random salt.
 	 */
 	export function randomSalt(): string {
-		let length = 16;
-		let lcase = "abcdefghijklmnopqrstuvwxyz";
-		let ucase = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
-		let numb = "1234567890";
-
-		let salt: string[] = [];
-		for (let i = 0; i < length; i++) salt.push(lcase.charAt(randRange(0, lcase.length)));
-		for (let i = 0; i < length / 2; i++) salt[randRange(0, salt.length)] = ucase.charAt(randRange(0, ucase.length));
-		for (let i = 0; i < length / 2; i++) salt[randRange(0, salt.length)] = numb.charAt(randRange(0, numb.length));
-		return salt.join("");
+		return Array.from({ length: 16 }, () => SALT_CHARACTERS.charAt(randRange(0, SALT_CHARACTERS.length))).join("");
 	}
 
-	/**
-	 * Hashes a given message using the Argon2id algorithm with specified parameters.
-	 *
-	 * This function uses either a Web Worker for hashing if supported, or falls back to a
-	 * synchronous method using WebAssembly. The resulting hash is returned as a hexadecimal string.
-	 *
-	 * @param {string} message - The input message to hash.
-	 * @param {string} [salt=Argon2id.randomSalt()] - The salt to use for hashing. Defaults to a randomly generated salt.
-	 * @param {number} [p=4] - The degree of parallelism (number of threads).
-	 * @param {number} [m=16] - The memory cost in kilobytes. If m ≤ 20, it is treated as a power of two.
-	 * @param {number} [t=3] - The number of iterations (time cost).
-	 * @param {number} [l=32] - The desired length of the resulting hash in bytes.
-	 * @returns {Promise<string>} A promise that resolves to the hash of the message in hexadecimal format.
-	 */
-	export const hash = async (
-		message: string,
-		salt: string = Argon2id.randomSalt(),
-		p: number = 4,
-		m: number = 16,
-		t: number = 3,
-		l: number = 32
-	): Promise<string> => {
-		if (m <= 20) m = Math.pow(2, m);
+	function workerUrl(): URL | null {
+		try {
+			return new URL("./argon2id_worker.js", import.meta.url);
+		} catch {
+			return null;
+		}
+	}
 
-		const fallbackToWasm = async () => {
+	async function isWorkerAvailable(url: URL | null): Promise<boolean> {
+		if (!url || !globalThis.Worker) return false;
+
+		try {
+			return (await fetch(url, { method: "HEAD" })).ok;
+		} catch {
+			return false;
+		}
+	}
+
+	async function hashBytes(message: Uint8Array, salt: Uint8Array, p: number, m: number, t: number, l: number): Promise<string> {
+		try {
+			return await hashWith(message, salt, p, m, t, l);
+		} finally {
+			message.fill(0);
+		}
+	}
+
+	async function hashWith(message: Uint8Array, salt: Uint8Array, p: number, m: number, t: number, l: number): Promise<string> {
+		const onThisThread = async () => {
 			await init();
 			return argon2id_hash(message, salt, p, m, t, l);
 		};
 
-		try {
-			if (!globalThis.Worker) return fallbackToWasm();
+		const url = workerUrl();
+		if (!(await isWorkerAvailable(url))) return onThisThread();
 
-			const response = await fetch("argon2id_worker.js", { method: "HEAD" });
-			if (!response.ok) return fallbackToWasm();
+		return new Promise<string>((resolve, reject) => {
+			const worker = new Worker(url!, { type: "module" });
 
-			return await new Promise<string>((resolve, reject) => {
-				const Argon2idWorker = new Worker("argon2id_worker.js", { type: "module" });
+			worker.onmessage = ({ data }) => {
+				worker.terminate();
+				data.error ? reject(data.error) : resolve(data.output);
+			};
 
-				Argon2idWorker.onmessage = ({ data }) => {
-					Argon2idWorker.terminate();
-					data.error ? reject(data.error) : resolve(data.output);
-				};
+			worker.onerror = () => {
+				worker.terminate();
+				onThisThread().then(resolve, reject);
+			};
 
-				Argon2idWorker.onerror = (error) => {
-					Argon2idWorker.terminate();
-					reject(`Worker error: ${error.message}`);
-				};
-
-				Argon2idWorker.postMessage([message, salt, p, m, t, l]);
-			});
-		} catch {
-			return fallbackToWasm();
-		}
-	};
-
-	/**
-	 * Hashes a message using the Argon2id algorithm and encodes it in a specific format.
-	 *
-	 * The resulting string follows the format:
-	 * `$argon2id$v=19$m=<memory>,t=<iterations>,p=<parallelism>$<salt>$<hash>`,
-	 * where the hash is encoded in base64.
-	 *
-	 * @param {string} message - The input message to hash.
-	 * @param {string} [salt=Argon2id.randomSalt()] - The salt to use for hashing. Defaults to a randomly generated salt.
-	 * @param {number} [p=4] - The degree of parallelism (number of threads).
-	 * @param {number} [m=16] - The memory cost in kilobytes.
-	 * @param {number} [t=3] - The number of iterations (time cost).
-	 * @param {number} [l=32] - The desired length of the resulting hash in bytes.
-	 * @returns {Promise<string>} A promise that resolves to the encoded hash string.
-	 */
-	export const hashEncoded = (
-		message: string,
-		salt: string = Argon2id.randomSalt(),
-		p: number = 4,
-		m: number = 16,
-		t: number = 3,
-		l: number = 32
-	): Promise<string> =>
-		new Promise((res, rej) => {
-			if (m <= 20) m = Math.pow(2, m);
-			hash(message, salt, p, m, t, l)
-				.then((output) => {
-					res(`$argon2id$v=19$m=${m},t=${t},p=${p}$${btoa(salt).replaceAll("=", "")}$${hexToBase64(output).replaceAll("=", "")}`);
-				})
-				.catch((err) => {
-					rej(err);
-				});
+			worker.postMessage([message, salt, p, m, t, l]);
 		});
-
-	/**
-	 * Extracts the hexadecimal digest from an encoded Argon2id hash string.
-	 *
-	 * This function decodes the base64 encoded digest part of the encoded hash string, converting
-	 * it back to its original hexadecimal form.
-	 *
-	 * @param {string} hashEncoded - The encoded hash string to decode.
-	 * @returns {string} The extracted hexadecimal digest.
-	 */
-	export function hashDecode(hashEncoded: string): string {
-		let digest = hashEncoded.split("$")[5];
-		return base64ToHex(digest).toLowerCase();
 	}
 
 	/**
-	 * Verifies whether a given message matches a specified Argon2id hash.
+	 * Hashes a message with Argon2id.
 	 *
-	 * The function compares the hash of the input message with the provided encoded hash string,
-	 * returning true if they match, and false otherwise.
-	 *
-	 * @param {string} hashEncoded - The encoded hash string to verify against.
-	 * @param {string} message - The message to verify.
-	 * @returns {Promise<boolean>} A promise that resolves to a boolean indicating whether the message matches the hash.
+	 * @param {string} message - The message to hash, encoded as UTF-8.
+	 * @param {string} [salt=Argon2id.randomSalt()] - The salt, encoded as UTF-8.
+	 * @param {number} [p=4] - Parallelism (lanes).
+	 * @param {number} [m=16] - Memory cost. Values up to 20 are a power of two in KiB (16 means 2^16 KiB = 64 MiB), larger values are KiB.
+	 * @param {number} [t=3] - Iterations.
+	 * @param {number} [l=32] - Output length in bytes.
+	 * @returns {Promise<string>} The hash as lowercase hexadecimal.
 	 */
-	export const verify = (hashEncoded: string, message: string): Promise<boolean> =>
-		new Promise((res, rej) => {
-			let hea = hashEncoded.split("$");
-			if (hea.length != 6) rej("invalid hash");
-			if (hea[1] != "argon2id") rej("unsupported algorithm");
-			if (hea[2] != "v=19") rej("unsupported version");
+	export const hash = async (message: string, salt: string = Argon2id.randomSalt(), p: number = 4, m: number = 16, t: number = 3, l: number = 32): Promise<string> =>
+		hashBytes(encoder.encode(message), encoder.encode(salt), p, memoryCost(m), t, l);
 
-			let hpa = hea[3].split(",");
-			if (hpa.length != 3) rej("invalid hash");
+	/**
+	 * Hashes a message and returns it in the PHC string format:
+	 * `$argon2id$v=19$m=<memory>,t=<iterations>,p=<parallelism>$<salt>$<hash>` with unpadded base64 salt and hash.
+	 *
+	 * Takes the same parameters as {@link hash}.
+	 *
+	 * @returns {Promise<string>} The encoded hash.
+	 */
+	export const hashEncoded = async (message: string, salt: string = Argon2id.randomSalt(), p: number = 4, m: number = 16, t: number = 3, l: number = 32): Promise<string> => {
+		const memory = memoryCost(m);
+		const saltBytes = encoder.encode(salt);
+		const output = await hashBytes(encoder.encode(message), saltBytes, p, memory, t, l);
 
-			let m = parseInt(hpa[0].split("=")[1], 10);
-			let t = parseInt(hpa[1].split("=")[1], 10);
-			let p = parseInt(hpa[2].split("=")[1], 10);
-			let salt = atob(hea[4]);
-			let digest = Argon2id.hashDecode(hashEncoded);
+		return `$argon2id$v=19$m=${memory},t=${t},p=${p}$${bytesToBase64(saltBytes).replace(/=+$/, "")}$${hexToBase64(output).replace(/=+$/, "")}`;
+	};
 
-			Argon2id.hash(message, salt, p, m, t, digest.length / 2)
-				.then((output) => {
-					res(output === digest);
-				})
-				.catch((err) => {
-					rej(err);
-				});
-		});
+	/**
+	 * Extracts the hash from a PHC string.
+	 *
+	 * @param {string} hashEncoded - An encoded Argon2id hash.
+	 * @returns {string} The hash as lowercase hexadecimal.
+	 */
+	export function hashDecode(hashEncoded: string): string {
+		return base64ToHex(hashEncoded.split("$")[5] ?? "").toLowerCase();
+	}
+
+	function sameText(a: string, b: string): boolean {
+		let difference = a.length ^ b.length;
+		for (let i = 0; i < Math.max(a.length, b.length); i++) difference |= (a.charCodeAt(i) || 0) ^ (b.charCodeAt(i) || 0);
+		return difference === 0;
+	}
+
+	/**
+	 * Checks whether a message matches an encoded Argon2id hash.
+	 *
+	 * Works with hashes from other Argon2 implementations too, including random binary salts.
+	 *
+	 * @param {string} hashEncoded - An encoded Argon2id hash.
+	 * @param {string} message - The message to check, encoded as UTF-8.
+	 * @returns {Promise<boolean>} Whether the message matches. Rejects with a reason when the hash is malformed.
+	 */
+	export const verify = async (hashEncoded: string, message: string): Promise<boolean> => {
+		const parts = hashEncoded.split("$");
+		if (parts.length !== 6) throw "invalid hash";
+		if (parts[1] !== "argon2id") throw "unsupported algorithm";
+		if (parts[2] !== "v=19") throw "unsupported version";
+
+		const parameters = new Map(parts[3]!.split(",").map((pair) => pair.split("=") as [string, string]));
+		const [m, t, p] = ["m", "t", "p"].map((name) => Number(parameters.get(name)));
+		if (parameters.size !== 3 || ![m, t, p].every((value) => Number.isSafeInteger(value) && value! > 0)) throw "invalid hash";
+
+		let salt: Uint8Array;
+		let digest: string;
+		try {
+			salt = base64ToBytes(parts[4]!);
+			digest = hashDecode(hashEncoded);
+		} catch {
+			throw "invalid hash";
+		}
+		if (digest.length === 0) throw "invalid hash";
+
+		return sameText(await hashBytes(encoder.encode(message), salt, p!, m!, t!, digest.length / 2), digest);
+	};
 }
 
 export default Argon2id;

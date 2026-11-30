@@ -1,9 +1,10 @@
 {
 	"name": "@rabbit-company/argon2id",
-	"version": "2.1.0",
+	"version": "2.2.0",
 	"description": "Argon2id hash function",
 	"main": "./module/argon2id.js",
 	"browser": "./module/argon2id.js",
+	"types": "./module/argon2id.d.ts",
 	"type": "module",
 	"homepage": "https://github.com/Rabbit-Company/Argon2id-WASM",
 	"funding": "https://rabbit-company.com/donation",
@@ -11,7 +12,8 @@
 	"license": "MIT",
 	"private": false,
 	"scripts": {
-		"build-rust": "cargo update && cargo build --release --target wasm32-unknown-unknown && wasm-pack build --target web --out-name argon2id_wasm --scope rabbit-company",
+		"build-rust": "cargo build --release --target wasm32-unknown-unknown && wasm-pack build --target web --out-name argon2id_wasm --scope rabbit-company && bun embed-wasm.ts",
+		"test": "bun test",
 		"build": "bun run build.ts"
 	},
 	"files": [
@@ -41,12 +43,9 @@
 		"security"
 	],
 	"devDependencies": {
-		"@types/bun": "^1.1.9",
-		"bun-plugin-dts": "^0.2.3",
-		"wasm-pack": "^0.13.0",
-		"@rabbit-company/logger": "^4.0.0"
-	},
-	"peerDependencies": {
-		"typescript": "^5.6.2"
+		"@rabbit-company/logger": "^5.6.1",
+		"@types/bun": "^1.4.5",
+		"bun-plugin-dts": "^0.4.0",
+		"wasm-pack": "^0.15.1"
 	}
 }

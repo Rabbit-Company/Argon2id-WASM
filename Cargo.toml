@@ -1,8 +1,8 @@
 [package]
 name = "argon2id-wasm"
-version = "0.1.0"
+version = "2.2.0"
 description = "Argon2id WASM"
-edition = "2021"
+edition = "2024"
 license = "MIT"
 repository = "https://github.com/Rabbit-Company/Argon2id-WASM"
 
@@ -12,5 +12,6 @@ repository = "https://github.com/Rabbit-Company/Argon2id-WASM"
 crate-type = ["cdylib"]
 
 [dependencies]
-argon2 = "0.5.3"
-wasm-bindgen = "0.2.93"
+argon2 = { version = "0.6.0", default-features = false, features = ["alloc", "zeroize"] }
+zeroize = "1"
+wasm-bindgen = "0.2.130"

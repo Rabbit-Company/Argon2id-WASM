@@ -1,102 +1,75 @@
 /**
- * Namespace for Argon2id hashing operations, providing functions for hashing messages, encoding and decoding hashes,
- * and generating random salts.
+ * Argon2id hashing in WebAssembly, with helpers for the PHC string format
+ * (`$argon2id$v=19$m=...,t=...,p=...$salt$hash`) and random salts.
  *
- * This namespace utilizes the Argon2id algorithm, a memory-hard password hashing scheme that is resistant to GPU attacks
- * and optimized for secure password storage. It also includes utility functions for encoding and decoding hexadecimal
- * and base64 strings.
+ * Hashing runs in a Web Worker when `argon2id_worker.js` is served next to this module,
+ * and on the calling thread otherwise.
  */
 declare namespace Argon2id {
 	/**
-	 * Converts a hexadecimal string to its equivalent base64 encoded string.
+	 * Converts a hexadecimal string to base64.
 	 *
-	 * This function takes a string of hexadecimal characters and converts each pair of hex digits
-	 * into a corresponding ASCII character, then encodes the result in base64.
-	 *
-	 * @param {string} hexstring - The input string in hexadecimal format.
-	 * @returns {string} The resulting string encoded in base64.
+	 * @param {string} hexstring - Hexadecimal digits, two per byte.
+	 * @returns {string} The same bytes encoded in base64.
 	 */
 	function hexToBase64(hexstring: string): string;
 	/**
-	 * Converts a base64 encoded string back to its hexadecimal representation.
+	 * Converts a base64 string to uppercase hexadecimal.
 	 *
-	 * This function decodes a base64 string to its original binary form and then converts
-	 * each byte to a two-character hexadecimal string.
-	 *
-	 * @param {string} str - The input string in base64 format.
-	 * @returns {string} The resulting string in hexadecimal format.
+	 * @param {string} str - Base64 text, with or without padding.
+	 * @returns {string} The same bytes as uppercase hexadecimal.
 	 */
 	function base64ToHex(str: string): string;
 	/**
-	 * Generates a random integer within a specified range [min, max).
+	 * Returns a cryptographically random integer in the range [min, max).
 	 *
-	 * This function uses cryptographic randomness to ensure that the result is unpredictable
-	 * and secure, suitable for generating cryptographic salts or keys.
-	 *
-	 * @param {number} min - The minimum value of the range (inclusive).
-	 * @param {number} max - The maximum value of the range (exclusive).
-	 * @returns {number} A securely generated random integer within the specified range.
+	 * @param {number} min - The smallest possible value.
+	 * @param {number} max - One more than the largest possible value.
+	 * @returns {number} An unbiased random integer.
 	 */
 	function randRange(min: number, max: number): number;
 	/**
-	 * Generates a random salt string for use in cryptographic hashing.
+	 * Generates a random salt of 16 letters and digits (about 95 bits of entropy).
 	 *
-	 * The salt is composed of lowercase letters, uppercase letters, and digits, ensuring a high
-	 * level of entropy and security. This function is typically used to generate salts for password hashing.
-	 *
-	 * @returns {string} A 16-character random salt string.
+	 * @returns {string} A new random salt.
 	 */
 	function randomSalt(): string;
 	/**
-	 * Hashes a given message using the Argon2id algorithm with specified parameters.
+	 * Hashes a message with Argon2id.
 	 *
-	 * This function uses either a Web Worker for hashing if supported, or falls back to a
-	 * synchronous method using WebAssembly. The resulting hash is returned as a hexadecimal string.
-	 *
-	 * @param {string} message - The input message to hash.
-	 * @param {string} [salt=Argon2id.randomSalt()] - The salt to use for hashing. Defaults to a randomly generated salt.
-	 * @param {number} [p=4] - The degree of parallelism (number of threads).
-	 * @param {number} [m=16] - The memory cost in kilobytes. If m ≤ 20, it is treated as a power of two.
-	 * @param {number} [t=3] - The number of iterations (time cost).
-	 * @param {number} [l=32] - The desired length of the resulting hash in bytes.
-	 * @returns {Promise<string>} A promise that resolves to the hash of the message in hexadecimal format.
+	 * @param {string} message - The message to hash, encoded as UTF-8.
+	 * @param {string} [salt=Argon2id.randomSalt()] - The salt, encoded as UTF-8.
+	 * @param {number} [p=4] - Parallelism (lanes).
+	 * @param {number} [m=16] - Memory cost. Values up to 20 are a power of two in KiB (16 means 2^16 KiB = 64 MiB), larger values are KiB.
+	 * @param {number} [t=3] - Iterations.
+	 * @param {number} [l=32] - Output length in bytes.
+	 * @returns {Promise<string>} The hash as lowercase hexadecimal.
 	 */
 	const hash: (message: string, salt?: string, p?: number, m?: number, t?: number, l?: number) => Promise<string>;
 	/**
-	 * Hashes a message using the Argon2id algorithm and encodes it in a specific format.
+	 * Hashes a message and returns it in the PHC string format:
+	 * `$argon2id$v=19$m=<memory>,t=<iterations>,p=<parallelism>$<salt>$<hash>` with unpadded base64 salt and hash.
 	 *
-	 * The resulting string follows the format:
-	 * `$argon2id$v=19$m=<memory>,t=<iterations>,p=<parallelism>$<salt>$<hash>`,
-	 * where the hash is encoded in base64.
+	 * Takes the same parameters as {@link hash}.
 	 *
-	 * @param {string} message - The input message to hash.
-	 * @param {string} [salt=Argon2id.randomSalt()] - The salt to use for hashing. Defaults to a randomly generated salt.
-	 * @param {number} [p=4] - The degree of parallelism (number of threads).
-	 * @param {number} [m=16] - The memory cost in kilobytes.
-	 * @param {number} [t=3] - The number of iterations (time cost).
-	 * @param {number} [l=32] - The desired length of the resulting hash in bytes.
-	 * @returns {Promise<string>} A promise that resolves to the encoded hash string.
+	 * @returns {Promise<string>} The encoded hash.
 	 */
 	const hashEncoded: (message: string, salt?: string, p?: number, m?: number, t?: number, l?: number) => Promise<string>;
 	/**
-	 * Extracts the hexadecimal digest from an encoded Argon2id hash string.
+	 * Extracts the hash from a PHC string.
 	 *
-	 * This function decodes the base64 encoded digest part of the encoded hash string, converting
-	 * it back to its original hexadecimal form.
-	 *
-	 * @param {string} hashEncoded - The encoded hash string to decode.
-	 * @returns {string} The extracted hexadecimal digest.
+	 * @param {string} hashEncoded - An encoded Argon2id hash.
+	 * @returns {string} The hash as lowercase hexadecimal.
 	 */
 	function hashDecode(hashEncoded: string): string;
 	/**
-	 * Verifies whether a given message matches a specified Argon2id hash.
+	 * Checks whether a message matches an encoded Argon2id hash.
 	 *
-	 * The function compares the hash of the input message with the provided encoded hash string,
-	 * returning true if they match, and false otherwise.
+	 * Works with hashes from other Argon2 implementations too, including random binary salts.
 	 *
-	 * @param {string} hashEncoded - The encoded hash string to verify against.
-	 * @param {string} message - The message to verify.
-	 * @returns {Promise<boolean>} A promise that resolves to a boolean indicating whether the message matches the hash.
+	 * @param {string} hashEncoded - An encoded Argon2id hash.
+	 * @param {string} message - The message to check, encoded as UTF-8.
+	 * @returns {Promise<boolean>} Whether the message matches. Rejects with a reason when the hash is malformed.
 	 */
 	const verify: (hashEncoded: string, message: string) => Promise<boolean>;
 }
